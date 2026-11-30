@@ -219,7 +219,7 @@ def test_app_update_downloads_direct_github_package(tmp_path, monkeypatch):
 
     def fake_download(url, path, **kwargs):
         assert url == (
-            "https://github.com/kbq1790595929-code/engaixt/releases/download/"
+            "https://github.com/disuzhuanjiao-debug/engaixt/releases/download/"
             "v1.1.16/EngAixt-1.1.16-Windows-x64.zip"
         )
         path.write_bytes(payload)
@@ -231,7 +231,7 @@ def test_app_update_downloads_direct_github_package(tmp_path, monkeypatch):
             "version": "1.1.16",
             "filename": "EngAixt-1.1.16-Windows-x64.zip",
             "package_url": (
-                "https://github.com/kbq1790595929-code/engaixt/releases/download/"
+                "https://github.com/disuzhuanjiao-debug/engaixt/releases/download/"
                 "v1.1.16/EngAixt-1.1.16-Windows-x64.zip"
             ),
             "size": len(payload),

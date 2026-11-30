@@ -21,7 +21,7 @@ param(
     [string]$SourceRoot = "",
     [string]$DistPath = "",
     [string]$DeployDir = "",
-    [string]$GitHubRepo = "kbq1790595929-code/engaixt",
+    [string]$GitHubRepo = "disuzhuanjiao-debug/engaixt",
     [switch]$SkipBuild,
     [switch]$Deploy,
     [switch]$CleanOldParts,

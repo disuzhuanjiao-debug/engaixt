@@ -35,3 +35,8 @@ tools/*
 tools/**/__pycache__/
 tools/**/*.pyc
 vendor/
+
+# 本地运行数据与密钥，禁止入库
+data/
+secrets/
+.credentials.yaml

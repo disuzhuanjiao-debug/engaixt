@@ -22,7 +22,7 @@ _REALTIME_ONLY_ENGINE_NAMES = {"unity", "xunity_realtime", "unity_arch000_lua"}
 _UNITY_REALTIME_ENGINE_NAMES = {"unity", "xunity_realtime", "unity_arch000_lua"}
 _SUPPORT_LINKS = {
     "official": "https://engaixt.com/",
-    "feedback": "https://github.com/kbq1790595929-code/engaixt/issues/new",
+    "feedback": "https://github.com/disuzhuanjiao-debug/engaixt/issues/new",
 }
 
 
