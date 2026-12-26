@@ -11,7 +11,9 @@
     }
 
     function normalizeGamePath(value) {
-        return String(value || "")
+        const path = String(value || "");
+        if (path.startsWith("/")) return path.replace(/\/+$/, "") || "/";
+        return path
             .replaceAll("/", "\\")
             .replace(/[\\/]+$/, "")
             .toLocaleLowerCase();

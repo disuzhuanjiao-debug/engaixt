@@ -197,7 +197,8 @@ def test_game_library_launch_prefers_translated_launcher_for_any_engine():
         with patch.object(manifest, "MANIFEST_DIR", manifest_dir), \
              patch("app.MANIFEST_DIR", manifest_dir, create=True), \
              patch("core.launcher.launch_translated_launcher", fake_launch), \
-             patch("os.startfile", lambda p: raw_started.append(str(p))):
+             patch("app.is_linux", return_value=False), \
+             patch("os.startfile", lambda p: raw_started.append(str(p)), create=True):
             api.open_game_dir(str(game_dir))
 
             # open_game_dir launches on a background thread; keep mocks active
@@ -240,7 +241,8 @@ def test_game_library_skips_legacy_realtime_and_starts_game_exe(tmp_path, monkey
     api = Api()
     started = []
     monkeypatch.setattr(api._tasks, "submit", lambda _name, fn, **_kwargs: fn(None))
-    monkeypatch.setattr("os.startfile", lambda path: started.append(path))
+    monkeypatch.setattr("app.is_linux", lambda: False)
+    monkeypatch.setattr("os.startfile", lambda path: started.append(path), raising=False)
     monkeypatch.setattr("app._manifest_for_game_dir", lambda *_args: {"engine": "kirikiri"})
 
     def forbid_runtime(*_args, **_kwargs):

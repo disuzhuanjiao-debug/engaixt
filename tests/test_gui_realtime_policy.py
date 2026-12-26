@@ -18,7 +18,8 @@ from app import Api
 ROOT = Path(__file__).parent.parent
 
 
-def test_start_translation_allows_kirikiri_static_route():
+def test_start_translation_allows_kirikiri_static_route(monkeypatch):
+    monkeypatch.setattr("app.is_linux", lambda: False)
     api = Api()
     calls = []
     api._do_run = lambda *args, **kwargs: calls.append((args, kwargs))
@@ -32,7 +33,8 @@ def test_start_translation_allows_kirikiri_static_route():
     assert calls == [(('game',), {'injector': '', 'coverage': 100})]
 
 
-def test_start_translation_allows_non_realtime_only_engines():
+def test_start_translation_allows_non_realtime_only_engines(monkeypatch):
+    monkeypatch.setattr("app.is_linux", lambda: False)
     api = Api()
     calls = []
     api._do_run = lambda *args, **kwargs: calls.append((args, kwargs))
@@ -55,6 +57,7 @@ def test_active_task_end_does_not_refresh_removed_license_status():
 
 
 def test_krkr_gui_relays_specific_runtime_diagnostics(tmp_path, monkeypatch):
+    monkeypatch.setattr("app.is_linux", lambda: False)
     api = Api()
     messages = []
     api._js = messages.append

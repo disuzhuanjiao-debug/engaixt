@@ -32,7 +32,8 @@ def launch_game(game_path: Path, engine: object | None = None,
     block=True 时会等待游戏进程退出再返回（用于需要维持代理服务器的场景）。
     """
     game_path = Path(resolve_game_path(game_path))
-    exe_path = _select_launch_exe(game_path, engine)
+    from core.desktop_platform import find_linux_game_entry, is_linux
+    exe_path = find_linux_game_entry(game_path) if is_linux() else _select_launch_exe(game_path, engine)
 
     if not exe_path:
         warning("未找到可执行文件，无法启动游戏")

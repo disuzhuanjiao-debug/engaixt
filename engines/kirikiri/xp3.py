@@ -653,9 +653,9 @@ def _select_script_xp3_files(xp3_files: list[Path]) -> list[Path]:
         name = path.name.lower()
         if _is_generated_kirikiri_patch_archive(path):
             continue
-        if any(token in name for token in ("voice", "bgimage", "fgimage", "evimage", "video", "movie", "sound", "music", "bgm", "se")):
+        media = Path(name).stem in {"voice", "bgimage", "fgimage", "evimage", "video", "movie", "sound", "music", "bgm", "se"}
+        if media:
             fallback.append(path)
-            continue
         score = 0
         script_count = 0
         if _is_script_archive_name(path.name):
@@ -686,7 +686,24 @@ def _select_script_xp3_files(xp3_files: list[Path]) -> list[Path]:
 
 
 def _is_generated_kirikiri_patch_archive(path: Path) -> bool:
-    name = path.name.lower()
-    if name in {"patch.xp3", "kirikiri_patch.xp3"}:
+    if any(part.lower() == "_translation_meta" for part in path.parts):
         return True
-    return any(part.lower() == "_translation_meta" for part in path.parts)
+    if path.name.lower() != "patch.xp3":
+        return False
+    # Prior EngAixt static deployment writes identical root/meta archives and
+    # an explicit patch manifest. A filename alone proves nothing.
+    meta = path.parent / "_translation_meta"
+    mirror = meta / "kirikiri_patch.xp3"
+    manifest = meta / "kirikiri_patch_manifest.txt"
+    try:
+        if not manifest.is_file() or not mirror.is_file() or path.stat().st_size != mirror.stat().st_size:
+            return False
+        with path.open("rb") as left, mirror.open("rb") as right:
+            while True:
+                chunk = left.read(1024 * 1024)
+                if chunk != right.read(1024 * 1024):
+                    return False
+                if not chunk:
+                    return True
+    except OSError:
+        return False

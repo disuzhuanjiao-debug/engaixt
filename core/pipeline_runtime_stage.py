@@ -239,7 +239,10 @@ def verify_repack_outputs(pipeline, game_path: Path, items: list, engine) -> dic
         from core.kirikiri_repack_verifier import verify_kirikiri_repack_outputs
         return verify_kirikiri_repack_outputs(
             game_path,
-            translated,
+            [item for item in (engine.filter_repack_items(translated)
+                               if hasattr(engine, "filter_repack_items") else translated)
+             if getattr(item, "translated", "") != getattr(item, "original", "")
+             and not (getattr(item, "meta", {}) or {}).get("runtime_capture")],
             result,
             runtime_resource_overlay=bool(getattr(engine, "_runtime_resource_overlay", False)),
         )
@@ -688,8 +691,11 @@ def disable_kirikiri_static_patch_artifacts_for_runtime(pipeline, game_path: Pat
         meta_dir / "kirikiri_patch",
         meta_dir / "kirikiri_patch_manifest.txt",
     ]
+    from engines.kirikiri.xp3 import _is_generated_kirikiri_patch_archive
     disabled: list[str] = []
     for target in targets:
+        if target == game_dir / "patch.xp3" and not _is_generated_kirikiri_patch_archive(target):
+            continue
         if not target.exists():
             continue
         backup = target.with_name(target.name + ".disabled_runtime_overlay")

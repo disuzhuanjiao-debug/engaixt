@@ -386,6 +386,8 @@ class Pipeline:
             return True
         if not verification.get("checked"):
             return True
+        if "complete" in verification:
+            return not verification["complete"]
         return int(verification.get("hits", 0) or 0) <= 0
 
     def _ensure_translator_ready(self, config, items: list, game_path: Path, engine=None) -> bool:

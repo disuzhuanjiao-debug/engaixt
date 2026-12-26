@@ -49,3 +49,28 @@ GPLv3，见 [LICENSE](LICENSE)；第三方许可见 [THIRD_PARTY_NOTICES.md](THI
 - 下载页 <https://engaixt.com/>，更新清单 <https://engaixt.com/updates/latest.json>
 - 官网为 Cloudflare Pages 静态站，部署：`npx wrangler pages deploy . --project-name=engaixt --branch=main`
 - 发版：`tools/release/release.ps1 -Version x.y.z -Deploy`
+
+## Linux 原生预览（实验性，不替代 Windows 版）
+
+Linux x86-64 / Python 3.12，源码运行，需要可用的 X11/Wayland 桌面、Tk 和 Qt 系统运行库。
+建议在独立 Python 虚拟环境中安装：
+
+```bash
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements-linux.txt
+python app.py
+```
+
+目前仅开放可读、未打包的 Ren'Py `.rpy` 静态脚本（允许与源码对应的 `.rpyc`），
+支持选择目录、提取、使用已有在线模型翻译和从 JSON 回填。此预览不自动启动游戏；
+可通过游戏库打开确定的 Linux 原生入口或手动启动翻译后的游戏。未验证的引擎、实时 Hook、
+Windows EXE、Windows 工具安装/升级以及本地 GGUF 组件的一键安装暂不开放。
+不需要启动原游戏即可验证可读脚本的静态提取/回填：
+
+```bash
+python main.py /path/to/renpy-game --extract-only --no-launch
+python main.py /path/to/renpy-game --from-json /path/to/translation_checkpoint.json --no-launch
+```
+
+此路线不承诺已通过完整游戏运行验证；使用合法持有的游戏副本进行实测。Windows 发布与测试策略不变。

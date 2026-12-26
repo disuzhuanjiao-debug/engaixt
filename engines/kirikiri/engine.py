@@ -7,6 +7,7 @@ import json
 import re
 import shutil
 import threading
+import tempfile
 import zipfile
 from pathlib import Path
 
@@ -93,10 +94,10 @@ from engines.kirikiri.spans import (
     _is_kirikiri_runtime_overlay_patch_file,
     _is_kirikiri_safe_repack_item,
     _is_runtime_capture_text,
-    _is_unsafe_kag_command_attr_item,
-    _is_unsafe_kag_command_attr_span,
 )
+from engines.kirikiri.resource_index import ResourceIndex, plain_encoding, digest, read_report, archive_snapshot
 from engines.kirikiri.xp3 import (
+    _is_generated_kirikiri_patch_archive,
     _Xp3Entry,
     _append_xp3_replacement_index,
     _apply_xp3_patch_filter,
@@ -216,8 +217,12 @@ class KiriKiriEngine(EngineBase):
         self._xp3_extraction_diagnoses: list[_ExtractionDiagnosis] = []
         self._xp3_static_filter_schemes: set[str] = set()
         self._meta_lock = threading.Lock()
+        self._resource_index = ResourceIndex()
+        self._ordinary_external_candidates: list[Path] = []
+        self._ordinary_archives: set[Path] = set()
 
-        xp3_files = sorted(game_dir.glob("*.xp3"), key=lambda p: p.name.lower())
+        xp3_files = sorted((p for p in game_dir.iterdir() if p.is_file() and p.suffix.lower() == ".xp3"), key=lambda p: p.name.lower())
+        self._resource_index.archive_snapshot = archive_snapshot(game_dir)
         self._xp3_static_filter_schemes = _detect_xp3_static_filter_schemes(game_dir)
         if xp3_files:
             candidate_xp3 = _select_script_xp3_files(xp3_files)
@@ -233,23 +238,32 @@ class KiriKiriEngine(EngineBase):
                 for path in original_dir.rglob("*")
                 if path.is_file() and path.relative_to(original_dir) not in internal_before
             }
+            ordinary_external = self._try_extract_plain_archives_external(original_dir, self._ordinary_external_candidates)
+            # Keep legacy special-format fallback separate. It must not erase
+            # ordinary scripts already inventoried from other archives.
+            legacy_candidates = [p for p in candidate_xp3 if p not in self._ordinary_archives]
             needs_external_static = (
                 not internal_extracted
                 or bool(getattr(self, "_protected_archives", []))
                 or int(getattr(self, "_protected_script_count", 0) or 0) > 0
             )
-            external_extracted = self._try_extract_xp3(original_dir, candidate_xp3) if needs_external_static else False
+            ordinary_promoted = self._static_external_promoted_files
+            self._static_external_promoted_files = set()
+            external_extracted = self._try_extract_xp3(original_dir, legacy_candidates) if needs_external_static and legacy_candidates else False
             if external_extracted:
-                # A validated external result is authoritative. Do not merge
-                # an earlier partial internal extraction into it.
-                for relative in getattr(self, "_xp3_internal_files", set()):
+                for relative in self._static_external_promoted_files:
+                    rel = _norm_rel(relative)
+                    if self._resource_index.decision(rel):
+                        # The older special-format path cannot prove exact container
+                        # identity; don't allow it to silently shadow plain sources.
+                        self._resource_index.add(rel, "<legacy_external>", None, method="unverified_external_overlap")
+                for relative in self._xp3_internal_files:
+                    rel = _norm_rel(relative)
                     stale = original_dir / relative
-                    try:
-                        if stale.is_file() and relative not in getattr(self, "_static_external_promoted_files", set()):
-                            stale.unlink()
-                    except OSError:
-                        warning(f"KiriKiri 清理未采用的内置 XP3 结果失败: {relative}")
-            self._xp3_extracted = internal_extracted or external_extracted
+                    if not self._resource_index.decision(rel) and relative not in self._static_external_promoted_files and stale.is_file():
+                        stale.unlink()
+            self._static_external_promoted_files.update(ordinary_promoted)
+            self._xp3_extracted = internal_extracted or ordinary_external or external_extracted
 
         dump_dir = game_dir / "_translation_meta" / "kirikiri_dump"
         if dump_dir.exists():
@@ -264,6 +278,56 @@ class KiriKiriEngine(EngineBase):
                 if self._runtime_dump_count:
                     info(f"KiriKiri loaded runtime dump archive scripts: {self._runtime_dump_count}")
 
+        for loose in self._iter_script_files(game_dir):
+            if loose.suffix.lower() != ".ks":
+                continue
+            rel = _norm_rel(loose.relative_to(game_dir))
+            try:
+                data = loose.read_bytes()
+            except OSError:
+                data = None
+            if data is not None and plain_encoding(data):
+                self._resource_index.add(rel, "", data, method="loose")
+                decision = self._resource_index.decision(rel)
+                if decision and decision["status"] != "conflict":
+                    target = _safe_output_path(original_dir, rel)
+                    if target is not None:
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        # Refresh an old workspace snapshot from the actual source.
+                        target.write_bytes(data)
+            elif self._resource_index.decision(rel):
+                self._resource_index.add(rel, "", None, method="loose_unreadable")
+
+        # Reject ambiguous identities and stale/foreign flattened bytes before
+        # parsing, including runtime/external files shadowing ordinary sources.
+        blocked = set()
+        for key, group in self._resource_index.groups.items():
+            decision = self._resource_index.decision(key)
+            selected = decision.get("selected") if decision else None
+            valid = False
+            if selected:
+                target = _safe_output_path(original_dir, selected["path"])
+                try:
+                    valid = target is not None and target.is_file() and digest(target.read_bytes()) == selected["sha256"]
+                except OSError:
+                    pass
+            if not valid:
+                blocked.add(key)
+                if selected:
+                    self._resource_index.add(selected["path"], selected["container"], None, method="workspace_conflict")
+                warning(f"KiriKiri 资源来源冲突，跳过回填候选: {key}")
+                # Only remove workspace copies, never original game resources.
+                for row in group:
+                    target = _safe_output_path(original_dir, row["path"])
+                    if target is not None and target.is_file():
+                        target.unlink()
+        for archive in self._resource_index.archive_snapshot:
+            self._resource_index.archives.setdefault(archive, "not_selected_by_script_index")
+        report = self._resource_index.report()
+        for directory in (meta_dir, game_dir / "_translation_meta"):
+            directory.mkdir(parents=True, exist_ok=True)
+            (directory / "kirikiri_resource_index.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+
         items: list[TextItem] = []
         seen_rel: set[str] = set()
         script_jobs: list[tuple[Path, Path, bool, str]] = []
@@ -272,7 +336,15 @@ class KiriKiriEngine(EngineBase):
                 continue
             for script_file in self._iter_script_files(source_root):
                 rel = _norm_rel(script_file.relative_to(source_root))
-                if rel in seen_rel:
+                if rel in seen_rel or rel.casefold() in blocked:
+                    continue
+                decision = self._resource_index.decision(rel)
+                selected = decision.get("selected") if decision else None
+                if selected:
+                    # original_dir contains the selected file irrespective of
+                    # source type; provenance determines its deployment route.
+                    seen_rel.add(rel)
+                    script_jobs.append((script_file, original_dir, bool(selected["container"]), rel))
                     continue
                 if not from_xp3:
                     workspace_copy = original_dir / rel
@@ -283,8 +355,12 @@ class KiriKiriEngine(EngineBase):
                 seen_rel.add(rel)
                 script_jobs.append((script_file, original_dir, from_xp3, rel))
         items.extend(self._extract_script_jobs(script_jobs))
+        for item in items:
+            decision = self._resource_index.decision(item.file)
+            if decision and decision.get("selected"):
+                item.meta["kirikiri_resource"] = decision["selected"]
 
-        if not items:
+        if not items and not blocked:
             # VNTextPatch is a parser fallback only. Its JSON export is
             # converted back to TextItem and therefore cannot create a second
             # translation/checkpoint format.
@@ -320,6 +396,10 @@ class KiriKiriEngine(EngineBase):
         return out
 
     def repack(self, items: list[TextItem], workspace: Path) -> None:
+        # Verification credentials describe this run only; a resumed checkpoint
+        # may contain an earlier successful write to a now missing source file.
+        for item in items:
+            (item.meta or {}).pop("kirikiri_written_span", None)
         items = self.filter_repack_items(items)
         if not hasattr(self, "_static_external_tool_attempts"):
             self._static_external_tool_attempts = []
@@ -334,6 +414,60 @@ class KiriKiriEngine(EngineBase):
         if not changed:
             info("KiriKiri 没有需要回填的译文")
             return
+
+        game_dir = getattr(self, "_game_dir", None)
+        if isinstance(game_dir, Path):
+            original_patches = [p for p in game_dir.iterdir() if p.is_file() and p.name.casefold() == "patch.xp3"
+                                and not _is_generated_kirikiri_patch_archive(p)]
+            if original_patches and (getattr(self, "_runtime_resource_overlay", False)
+                                    or any((i.meta or {}).get("from_xp3") for group in changed.values() for i in group)):
+                raise RuntimeError("原游戏 patch.xp3 归属未验证；不会覆盖或移除原封包。")
+        report = read_report(workspace / "kirikiri_meta" / "kirikiri_resource_index.json")
+        if report and isinstance(game_dir, Path) and archive_snapshot(game_dir) != report.get("archive_snapshot"):
+            raise RuntimeError("KRKR 原始 XP3 清单已改变，请重新提取。")
+        original_indexes: dict[str, dict[str, list]] = {}
+        for rel, group in changed.items():
+            decision = (report.get("resources") or {}).get(rel.casefold())
+            if decision and decision.get("status") == "conflict":
+                raise RuntimeError(f"KRKR 资源来源冲突，禁止回填: {rel}")
+            selected = decision.get("selected") if decision else None
+            for item in group:
+                source = (item.meta or {}).get("kirikiri_resource")
+                if source and (not selected or source != selected):
+                    raise RuntimeError(f"KRKR 资源索引不匹配，请重新提取: {rel}")
+                if selected and source != selected:
+                    raise RuntimeError(f"KRKR 旧检查点没有来源记录，请重新提取: {rel}")
+            if not selected:
+                continue
+            target = _safe_output_path(workspace / "original", rel)
+            if target is None or not target.is_file() or digest(target.read_bytes()) != selected["sha256"]:
+                raise RuntimeError(f"KRKR 资源内容已改变，请重新提取: {rel}")
+            if not isinstance(game_dir, Path):
+                raise RuntimeError("KRKR 原始游戏目录不可用，无法核实来源。")
+            # Check once per resource, not once per line. Read raw exact XP3
+            # entries only; unsupported transformations remain unverified.
+            for row in decision["sources"]:
+                container = row["container"]
+                expected = row["sha256"]
+                if not container:
+                    original = _safe_output_path(game_dir, rel)
+                    if original is None or not original.is_file() or digest(original.read_bytes()) != expected:
+                        raise RuntimeError(f"KRKR 原始散文件已改变，请重新提取: {rel}")
+                    continue
+                if Path(container).name != container or container not in report["archive_snapshot"]:
+                    raise RuntimeError(f"KRKR 原始封包来源不明: {rel}")
+                archive = game_dir / container
+                try:
+                    if container not in original_indexes:
+                        by_path: dict[str, list] = {}
+                        for entry in _read_xp3_index(archive).entries:
+                            by_path.setdefault(_norm_rel(entry.name), []).append(entry)
+                        original_indexes[container] = by_path
+                    matches = original_indexes[container].get(row["path"], [])
+                    if not matches or any(digest(_read_xp3_entry_bytes(archive, entry)) != expected for entry in matches):
+                        raise ValueError("source bytes not equivalent")
+                except Exception as exc:
+                    raise RuntimeError(f"KRKR 原始封包来源无法核实，请重新提取: {container}:{rel}") from exc
 
         original_dir = workspace / "original"
         modified_files: list[Path] = []
@@ -368,7 +502,11 @@ class KiriKiriEngine(EngineBase):
                 failed_files[rel] = file_items
 
         if failed_files:
-            recovered = self._try_vntextpatch_import(original_dir, failed_files)
+            external_failed = {
+                rel: group for rel, group in failed_files.items()
+                if all(not (i.meta or {}).get("span_role") and "span_start" not in (i.meta or {}) for i in group)
+            }
+            recovered = self._try_vntextpatch_import(original_dir, external_failed) if external_failed else set()
             for rel in recovered:
                 target = original_dir / rel
                 if target not in modified_files:
@@ -445,6 +583,7 @@ class KiriKiriEngine(EngineBase):
                 return
         if runtime_resource_overlay or any(bool(item.meta.get("from_xp3")) for group in patch_changed.values() for item in group):
             patch_path = original_dir / "patch.xp3"
+            explicit_paths = any((item.meta or {}).get("kirikiri_resource") for group in patch_changed.values() for item in group)
             use_native_root_patch = (
                 isinstance(game_dir, Path)
                 and self._should_use_native_root_patch(game_dir, patch_changed)
@@ -471,7 +610,7 @@ class KiriKiriEngine(EngineBase):
                 original_dir,
                 patch_modified_files,
                 filters_by_rel=patch_filters,
-                include_basename_aliases=not runtime_resource_overlay,
+                include_basename_aliases=not runtime_resource_overlay and not explicit_paths,
             )
             if isinstance(game_dir, Path):
                 use_patch_bridge = self._should_use_patch_bridge(game_dir, changed)
@@ -491,7 +630,7 @@ class KiriKiriEngine(EngineBase):
                     game_dir,
                     original_dir,
                     patch_modified_files,
-                    include_basename_aliases=not runtime_resource_overlay,
+                    include_basename_aliases=not runtime_resource_overlay and not explicit_paths,
                 )
                 self._write_patch_diagnostics(game_dir, original_dir, patch_modified_files, root_patch=not (use_patch_bridge or runtime_resource_overlay))
                 self._write_patch_manifest(game_dir, original_dir, patch_modified_files)
@@ -552,7 +691,7 @@ class KiriKiriEngine(EngineBase):
                             original_dir,
                             remaining_files,
                             filters_by_rel=remaining_patch_filters,
-                            include_basename_aliases=True,
+                            include_basename_aliases=not explicit_paths,
                         )
                         if use_patch_bridge or runtime_resource_overlay:
                             shutil.copy2(patch_path, bridge_patch)
@@ -563,7 +702,8 @@ class KiriKiriEngine(EngineBase):
                                     warning(f"KiriKiri root patch removal failed: {exc}")
                         else:
                             shutil.copy2(patch_path, deployed)
-                        self._deploy_patch_directory(game_dir, original_dir, remaining_files)
+                        self._deploy_patch_directory(game_dir, original_dir, remaining_files,
+                                                     include_basename_aliases=not explicit_paths)
                         self._write_patch_diagnostics(game_dir, original_dir, remaining_files, root_patch=not (use_patch_bridge or runtime_resource_overlay))
                         self._write_patch_manifest(game_dir, original_dir, remaining_files)
                         static_result["shadow_patch_mode"] = "pruned_static_rebuilt_files"
@@ -988,6 +1128,8 @@ class KiriKiriEngine(EngineBase):
             try:
                 index = _read_xp3_index(xp3)
             except Exception as exc:
+                if hasattr(self, "_resource_index"):
+                    self._resource_index.archives[xp3.name] = "index_unreadable"
                 debug(f"KiriKiri 内置 XP3 解析失败 {xp3.name}: {exc}")
                 continue
 
@@ -996,6 +1138,13 @@ class KiriKiriEngine(EngineBase):
                 self._protected_formats.add("yuzusoft_yuz_xp3")
             diagnosis = _diagnose_xp3_archive(xp3, index)
             self._record_xp3_diagnosis(diagnosis)
+            # A short valid plaintext sample can be labelled UNKNOWN by the
+            # diagnostic heuristic. Trust the normal index plus strict raw
+            # plaintext decoding per script, never a filter transformation.
+            ordinary = diagnosis.index_anomaly.value == "normal" and hasattr(self, "_resource_index")
+            ordinary_readable = 0
+            if hasattr(self, "_resource_index"):
+                self._resource_index.archives[xp3.name] = "index_readable_unclassified" if ordinary else "not_in_plain_scope"
             script_entries = [
                 entry for entry in index.entries
                 if _xp3_entry_is_script(entry) or _xp3_entry_is_obfuscated_script_candidate(xp3, entry)
@@ -1011,12 +1160,17 @@ class KiriKiriEngine(EngineBase):
             ):
                 protected_archives.append(xp3.name)
 
+            pending_plain: list[str] = []
             archive_extracted = 0
             skipped_binary = 0
             skipped_protected = 0
             static_filter_decrypted = 0
             total_scripts = len(script_entries)
             for script_current, entry in enumerate(script_entries, start=1):
+                if ordinary and Path(entry.name).suffix.lower() == ".ks":
+                    target = _safe_output_path(extract_dir, entry.name)
+                    if target is not None:
+                        pending_plain.append(_norm_rel(target.relative_to(extract_dir)))
                 if should_report_item(script_current, total_scripts):
                     emit_extract_progress(
                         self,
@@ -1061,10 +1215,21 @@ class KiriKiriEngine(EngineBase):
                     warning(f"KiriKiri XP3 脚本路径不安全，已跳过: {xp3.name}:{entry.name}")
                     continue
                 out_path.parent.mkdir(parents=True, exist_ok=True)
+                if ordinary and filter_meta is None and out_path.suffix.lower() == ".ks" and plain_encoding(data):
+                    rel = _norm_rel(out_path.relative_to(extract_dir))
+                    ordinary_readable += 1
+                    self._resource_index.add(rel, xp3.name, data, method="internal")
+                    if rel in pending_plain:
+                        pending_plain.remove(rel)
+                    decision = self._resource_index.decision(rel)
+                    if decision and decision["status"] == "conflict":
+                        continue
                 out_path.write_bytes(data)
                 if filter_meta:
                     static_filter_decrypted += 1
                     rel = _norm_rel(out_path.relative_to(extract_dir))
+                    if rel in pending_plain:
+                        pending_plain.remove(rel)
                     with self._meta_lock:
                         self._script_meta.setdefault(rel, {})["xp3_filter"] = {
                             **filter_meta,
@@ -1073,6 +1238,15 @@ class KiriKiriEngine(EngineBase):
                 archive_extracted += 1
                 extracted_files += 1
 
+            if ordinary and (ordinary_readable or (diagnosis.protection_layer == _ProtectionLayer.NONE
+                                                   and not static_filter_decrypted and not skipped_protected and not skipped_binary)):
+                self._resource_index.archives[xp3.name] = "ordinary_index"
+                for rel in pending_plain:
+                    self._resource_index.add(rel, xp3.name, None, method="indexed_unreadable")
+                if not skipped_protected and not skipped_binary and not static_filter_decrypted:
+                    self._ordinary_archives.add(xp3)
+                    if pending_plain:
+                        self._ordinary_external_candidates.append(xp3)
             if static_filter_decrypted:
                 self._static_external_decrypt_succeeded = True
                 schemes = sorted(getattr(self, "_xp3_static_filter_schemes", set()) or [])
@@ -1182,6 +1356,11 @@ class KiriKiriEngine(EngineBase):
                 "engine": self.name,
                 "text_count": len(items),
                 "script_file_count": len(script_files),
+                "resource_index": "kirikiri_resource_index.json" if hasattr(self, "_resource_index") else "",
+                "resource_conflicts": [
+                    key for key, decision in getattr(self, "_resource_index", ResourceIndex()).report()["resources"].items()
+                    if decision["status"] == "conflict"
+                ],
                 "scn_file_count": len({item.file for item in items if str((item.meta or {}).get("format")) == "kirikiri_psb_scn"}),
                 "from_xp3_count": sum(1 for item in items if bool((item.meta or {}).get("from_xp3"))),
                 "runtime_dump_script_count": runtime_dump_script_count,
@@ -1364,6 +1543,31 @@ class KiriKiriEngine(EngineBase):
         except Exception as exc:
             warning(f"KiriKiri dump archive read failed: {archive_path.name} - {exc}")
         return copied
+
+    def _try_extract_plain_archives_external(self, extract_dir: Path, xp3_files: list[Path]) -> bool:
+        """Independent fallback for previously classified ordinary archives."""
+        found = False
+        for archive in xp3_files:
+            with tempfile.TemporaryDirectory(prefix="krkr-plain-", dir=extract_dir.parent) as name:
+                stage = Path(name)
+                if not self._try_extract_xp3(stage, [archive]):
+                    continue
+                for path in self._iter_script_files(stage):
+                    if path.suffix.lower() != ".ks":
+                        continue
+                    rel = _norm_rel(path.relative_to(stage))
+                    data = path.read_bytes()
+                    if not plain_encoding(data):
+                        continue
+                    target = _safe_output_path(extract_dir, rel)
+                    if target is None or not self._resource_index.resolve_external(rel, archive.name, data):
+                        continue
+                    decision = self._resource_index.decision(rel)
+                    if decision and decision["status"] != "conflict":
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        target.write_bytes(data)
+                        found = True
+        return found
 
     def _try_extract_xp3(self, extract_dir: Path, xp3_files: list[Path]) -> bool:
         if not hasattr(self, "_static_external_archives"):
@@ -1750,6 +1954,8 @@ class KiriKiriEngine(EngineBase):
                         "xp3_filter": xp3_filter,
                         "span_start": span.start,
                         "span_end": span.end,
+                        "span_role": span.role,
+                        "source_line_sha256": hashlib.sha256(line.encode("utf-8")).hexdigest(),
                     },
                 ))
         return items
@@ -1821,52 +2027,85 @@ class KiriKiriEngine(EngineBase):
             return False
 
         lines = decoded.text.split("\n")
-        changed = 0
-        indexed_items: list[tuple[int, int, TextItem]] = []
-        fallback_items: list[TextItem] = []
+        plans: dict[int, list] = {}
         for item in items:
+            item.meta.pop("kirikiri_written_span", None)
+        for item in items:
+            if not item.translated or item.translated == item.original:
+                continue
             if not (0 < item.line <= len(lines)):
-                continue
-            try:
-                start = int((item.meta or {}).get("span_start"))
-                end = int((item.meta or {}).get("span_end"))
-            except (TypeError, ValueError):
-                fallback_items.append(item)
-                continue
-            if start < 0 or end < start:
-                fallback_items.append(item)
-                continue
-            indexed_items.append((start, end, item))
-
-        for start, end, item in sorted(indexed_items, key=lambda row: (row[2].line, row[0]), reverse=True):
+                return False
             line = lines[item.line - 1]
-            if _is_unsafe_kag_command_attr_span(line, start, end):
-                continue
-            if end <= len(line) and line[start:end] == item.original:
-                translated = _kirikiri_patch_text_value(item, sjis_tunnel_encoder, placeholder_map)
-                lines[item.line - 1] = line[:start] + translated + line[end:]
-                changed += 1
-            else:
-                fallback_items.append(item)
-
-        for item in fallback_items:
-            line = lines[item.line - 1]
-            if _is_unsafe_kag_command_attr_item(line, item):
-                continue
+            candidates = [
+                span for span in _extract_kirikiri_text_spans(
+                    line, script_suffix=path.suffix.lower(),
+                    allow_plain_kag=_allow_plain_kag_script(item.file),
+                )
+                if span.text == item.original
+            ]
+            meta = item.meta or {}
+            if meta.get("source_line_sha256") and hashlib.sha256(line.encode("utf-8")).hexdigest() != meta["source_line_sha256"]:
+                return False
+            if "span_start" in meta or "span_end" in meta:
+                exact = [span for span in candidates
+                         if (span.start, span.end) == (meta.get("span_start"), meta.get("span_end"))]
+                if exact:
+                    candidates = exact
+                elif meta.get("source_line_sha256") or len(candidates) != 1:
+                    return False
+            if len(candidates) != 1:
+                return False
+            span = candidates[0]
+            if meta.get("span_role") and meta["span_role"] != span.role:
+                return False
             translated = _kirikiri_patch_text_value(item, sjis_tunnel_encoder, placeholder_map)
-            patched = line.replace(item.original, translated, 1)
-            if patched != line:
-                lines[item.line - 1] = patched
-                changed += 1
-                continue
-            for idx, candidate in enumerate(lines):
-                patched = candidate.replace(item.original, translated, 1)
-                if patched != candidate:
-                    lines[idx] = patched
-                    changed += 1
-                    break
-        if not changed:
+            if "\n" in translated or "\r" in translated:
+                return False
+            if span.role == "attribute":
+                # Quoted label: do not allow a quote or escape to turn text into a command.
+                quote = line[span.start - 1:span.start]
+                if quote not in ("'", '"') or quote in translated or "\\" in translated or translated.startswith(("&", "%")):
+                    return False
+            else:
+                # Never add, remove, mutate or reorder inline commands.
+                old_tags = re.findall(r"\[[^\]]*\]", line[span.start:span.end])
+                new_tags = re.findall(r"\[[^\]]*\]", translated)
+                if old_tags != new_tags:
+                    return False
+                if re.sub(r"\[[^\]]*\]", "", translated).count("[") or re.sub(r"\[[^\]]*\]", "", translated).count("]"):
+                    return False
+            plans.setdefault(item.line - 1, []).append((span, item, translated))
+
+        if not plans:
             return False
+        witnesses = []
+        changed = 0
+        for idx, edits in plans.items():
+            line = lines[idx]
+            cursor = 0
+            parts = []
+            written = 0
+            locations = []
+            for span, item, translated in sorted(edits, key=lambda row: row[0].start):
+                if span.start < cursor:
+                    return False
+                prefix = line[cursor:span.start]
+                parts.extend((prefix, translated))
+                start = written + len(prefix)
+                end = start + len(translated)
+                locations.append((item, start, end, translated))
+                written = end
+                cursor = span.end
+                changed += 1
+            parts.append(line[cursor:])
+            lines[idx] = "".join(parts)
+            digest = hashlib.sha256(lines[idx].encode("utf-8")).hexdigest()
+            for item, start, end, translated in locations:
+                witnesses.append((item, {
+                    "line": idx + 1, "start": start, "end": end,
+                    "text": translated, "translation": item.translated,
+                    "line_sha256": digest,
+                }))
 
         newline = str(items[0].meta.get("newline") or decoded.newline or "\n")
         encoding = str(items[0].meta.get("encoding") or decoded.encoding or "utf-8")
@@ -1878,6 +2117,8 @@ class KiriKiriEngine(EngineBase):
             encoding = "utf-16"
         text = newline.join(lines)
         _write_text(path, text, encoding)
+        for item, witness in witnesses:
+            item.meta["kirikiri_written_span"] = witness
         debug(f"KiriKiri patched {path.name}: {changed} 条")
         return True
 

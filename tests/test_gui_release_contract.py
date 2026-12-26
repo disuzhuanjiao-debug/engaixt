@@ -384,3 +384,27 @@ def test_usage_statistics_navigation_api_and_view_exist():
     assert "usage_statistics.db" in backend
     assert "status === \"failed\"" not in js
     assert "status === \"running\"" not in js
+
+
+def test_usage_statistics_hidden_state_and_motion_contract():
+    html = _text(INDEX)
+    css = _text(USAGE_CSS)
+    js = _text(USAGE_JS)
+    # The empty-state layout formerly overrode its [hidden] selector.
+    assert re.search(r"#statistics-page\s+\[hidden\]\s*\{\s*display:\s*none\s*!important", css)
+    assert 'id="statistics-content" hidden' in html
+    assert "content.hidden = !hasData" in js
+    assert "empty.hidden = hasData" in js
+    assert "@keyframes flow-enter" not in css
+    assert "requestAnimationFrame(_usageWindTick)" in js
+    assert "USAGE_WIND_FLOW" in js and "USAGE_WIND_FLOW.sample(track,distance)" in js
+    assert 'src="usage_wind_motion.js"' in html
+    assert "function _usageLayoutFlow" in js
+    assert "new ResizeObserver(_usageLayoutFlow)" in js
+    assert 'id="usage-flow-orbit-line"' in html
+    assert "@keyframes cache-draw" in css
+    assert "clip-path:" not in css
+    assert 'class="statistics-info"' in html
+    assert 'class="usage-fold"' in html
+    assert html.count('class="usage-fold"') == 4
+    assert "prefers-reduced-motion:reduce" in css

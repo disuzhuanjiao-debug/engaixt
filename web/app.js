@@ -361,7 +361,11 @@ async function schedulePreflightExtraction(path, info) {
     enableButtons(false);
     pushLog("info", t("正在预检：解包并提取文本，暂不开始翻译"));
     try {
-        await pywebview.api.preflight_extract(path, String(info.name || ""));
+        const result = await pywebview.api.preflight_extract(path, String(info.name || ""));
+        if (result?.started === false && result.reason !== "already_running" && _preflightPath === path) {
+            enableButtons(true);
+            if (result.reason !== "disabled") pushLog("warn", result.reason || "预检未启动");
+        }
     } catch (error) {
         if (_preflightPath === path) {
             enableButtons(true);
@@ -376,6 +380,7 @@ function _isRealtimeOnlyEngine(info) {
 }
 
 function _supportsRealtimeTranslation(info) {
+    if (typeof window !== "undefined" && window._engaixtLinuxPreview) return false;
     const name = String(info?.name || "").toLowerCase();
     return name === "kirikiri" || _isRealtimeOnlyEngine(info);
 }
@@ -398,6 +403,8 @@ function _showEngine(info) {
         return;
     }
     document.getElementById("eng-name").textContent = info.label;
+    const engineMark = document.getElementById("eng-mark");
+    if (engineMark && window.EngineIcons) engineMark.replaceChildren(EngineIcons.create(info.name || info.label));
     const badge = document.getElementById("eng-badge");
     const level = info.support_level || "unknown";
     badge.textContent = _supportLevelLabel(level);
@@ -1177,7 +1184,7 @@ async function saveSettings() {
     });
     // 主界面自动启动开关与配置同步
     const cb = document.getElementById("auto-launch");
-    if (cb && data.auto_launch !== undefined) cb.checked = data.auto_launch;
+    if (cb && data.auto_launch !== undefined) cb.checked = !window._engaixtLinuxPreview && data.auto_launch;
     data.bg_image = _bgImagePath;
     await pywebview.api.save_config(data);
     if (data.translation_coverage !== undefined) {
@@ -1741,6 +1748,11 @@ function _buildCarousel(games) {
         html += "</div></div>";
     }
     track.innerHTML = html;
+    if (window.EngineIcons) {
+        track.querySelectorAll(".game-engine").forEach((element, i) => {
+            element.prepend(EngineIcons.create(games[i]?.engine));
+        });
+    }
 }
 
 function _engineColor(engine) {
@@ -2080,6 +2092,7 @@ async function loadAutoLaunch() {
 }
 
 document.addEventListener("DOMContentLoaded", () => {
+    if (window.EngineIcons) EngineIcons.renderHelp();
     applyLanguage(getUiLanguage());
     pushLog("info", t("工具已就绪"));
     updateCoverage(document.getElementById("coverage"));
@@ -2104,6 +2117,23 @@ window.addEventListener("pywebviewready", function () {
     }
     pywebview.api.get_config().then(function (c) {
         if (c && c.ui_language) setUiLanguage(c.ui_language, true);
+        if (c?.linux_preview) {
+            window._engaixtLinuxPreview = true;
+            const injector = document.getElementById("injector");
+            if (injector) {
+                injector.value = "";
+                injector.disabled = true;
+                injector.options[0].textContent = "Linux 静态翻译预览";
+            }
+            const autoLaunch = document.getElementById("auto-launch");
+            if (autoLaunch) { autoLaunch.checked = false; autoLaunch.disabled = true; }
+            const title = document.querySelector("#drop-zone .title");
+            const subtitle = document.querySelector("#drop-zone .sub");
+            if (title) title.textContent = "选择或拖拽 Linux 游戏目录";
+            if (subtitle) subtitle.textContent = "预览版支持未打包的 Ren'Py .rpy 脚本及原生启动文件";
+            _updateRealtimeButton(null);
+            pushLog("warn", "Linux 预览：仅支持 Ren'Py 未打包静态脚本；实时 Hook、Windows 更新包及本地组件暂不可用。");
+        }
         applyTheme((c && c.ui_theme) || currentTheme(), { initial: true });
         if (c && c.ui_accent && !isOtherThemeDefault(THEME_ACCENT_FACTORY, c.ui_accent)) applyAccent(c.ui_accent);
         if (c && c.bg_color && !isOtherThemeDefault(THEME_BG_FACTORY, c.bg_color)) setBgColor(c.bg_color);
