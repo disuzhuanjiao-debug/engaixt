@@ -1,0 +1,3 @@
+# Linux desktop source preview: Qt backend, not Windows WebView2.
+-r requirements.txt
+pywebview[qt]>=5.0

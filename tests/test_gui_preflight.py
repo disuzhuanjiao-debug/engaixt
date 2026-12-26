@@ -74,7 +74,8 @@ def test_preflight_keeps_extraction_stats_from_temporary_archive_workspace(tmp_p
     assert result["stats"]["source_chars"] == 340
 
 
-def test_api_preflight_is_rejected_when_setting_is_disabled():
+def test_api_preflight_is_rejected_when_setting_is_disabled(monkeypatch):
+    monkeypatch.setattr("app.is_linux", lambda: False)
     api = Api()
     submitted = []
     api._tasks.submit = lambda *args, **kwargs: submitted.append((args, kwargs))
@@ -88,7 +89,8 @@ def test_api_preflight_is_rejected_when_setting_is_disabled():
     assert submitted == []
 
 
-def test_api_preflight_marks_all_progress_as_preflight(tmp_path):
+def test_api_preflight_marks_all_progress_as_preflight(tmp_path, monkeypatch):
+    monkeypatch.setattr("app.is_linux", lambda: False)
     api = Api()
     api.resolve_path = lambda _path: str(tmp_path)
     emitted = []

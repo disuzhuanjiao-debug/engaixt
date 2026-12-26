@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -15,7 +16,7 @@ def start_preflight_extract(api: Any, path: str, *, engine_name: str = "") -> di
         return {"started": False, "reason": "disabled"}
 
     resolved = api.resolve_path(path)
-    key = str(Path(resolved).resolve()).casefold()
+    key = os.path.normcase(str(Path(resolved).resolve()))
     with api._preflight_lock:
         if key in api._preflight_paths:
             return {"started": False, "reason": "already_running"}

@@ -6,6 +6,7 @@ translated scripts.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 from typing import Any
@@ -14,7 +15,8 @@ from engines.kirikiri.codec import (
     _decode_kirikiri_sjis_tunnel_text,
     _kirikiri_placeholder_token,
 )
-from engines.kirikiri.xp3 import _read_xp3_entry_bytes, _read_xp3_index
+from engines.kirikiri.xp3 import _is_generated_kirikiri_patch_archive, _read_xp3_entry_bytes, _read_xp3_index
+from utils.kirikiri_psb import extract_kirikiri_scn_texts
 
 
 def verify_kirikiri_repack_outputs(
@@ -28,10 +30,23 @@ def verify_kirikiri_repack_outputs(
     meta_dir = game_dir / "_translation_meta"
     files = _group_items(translated)
     static_diag = _read_json(meta_dir / "kirikiri_static_xp3_rebuild.json")
+    resource_report = _read_json(meta_dir / "kirikiri_resource_index.json")
+    resource_conflicts = [
+        rel for rel, decision in (resource_report.get("resources") or {}).items()
+        if isinstance(decision, dict) and decision.get("status") == "conflict"
+    ]
+    resource_unknown_archives = [
+        name for name, status in (resource_report.get("archives") or {}).items()
+        if status != "ordinary_index"
+    ]
     placeholder_map = _read_placeholder_map(meta_dir / "kirikiri_placeholder_map.tsv")
     tunnel_table = _read_tunnel_table(game_dir, meta_dir)
 
     archive_candidates = _archive_candidates(game_dir, meta_dir, static_diag)
+    if resource_report:
+        root_patch = game_dir / "patch.xp3"
+        if root_patch.exists() and not _is_generated_kirikiri_patch_archive(root_patch):
+            archive_candidates = [p for p in archive_candidates if p != root_patch]
     loose_patch = meta_dir / "kirikiri_patch"
     manifest = meta_dir / "kirikiri_patch_manifest.txt"
     archive_reports: list[dict[str, Any]] = []
@@ -50,7 +65,11 @@ def verify_kirikiri_repack_outputs(
                 index = _read_xp3_index(archive)
                 payloads: dict[str, bytes] = {}
                 for entry in index.entries:
-                    payloads.setdefault(_normalize(entry.name), _read_xp3_entry_bytes(archive, entry))
+                    name = _normalize(entry.name)
+                    data = _read_xp3_entry_bytes(archive, entry)
+                    if name in payloads and payloads[name] != data:
+                        raise ValueError("conflicting exact XP3 entry: " + name)
+                    payloads[name] = data
                 report.update({"readable": True, "entries": len(index.entries)})
                 loaded_archives.append((archive, payloads))
             except Exception as exc:
@@ -59,19 +78,39 @@ def verify_kirikiri_repack_outputs(
 
     hits = 0
     checked = 0
+    verified_items = 0
+    missing_items = []
     matched_files: list[str] = []
     missing_files: list[str] = []
     for rel, items in files.items():
+        archive_copies = [payloads[rel] for _, payloads in loaded_archives if rel in payloads]
         payload = _find_archive_payload(rel, loaded_archives)
-        if payload is None:
-            payload = _find_loose_payload(loose_patch, rel)
+        loose = _find_loose_payload(loose_patch, rel)
+        if not archive_copies:
+            payload = loose
+        elif loose is not None and loose != payload:
+            payload = None
+        ordinary = [(getattr(item, "meta", {}) or {}).get("kirikiri_resource") for item in items]
+        if ordinary and all(isinstance(source, dict) and source.get("output") == "loose"
+                            and source.get("path") == rel for source in ordinary):
+            actual = _find_loose_payload(game_dir, rel)
+            if archive_copies and any(copy != actual for copy in archive_copies):
+                payload = None
+            else:
+                payload = actual
         if payload is None:
             missing_files.append(rel)
-            continue
-        checked += 1
-        matched_files.append(rel)
-        if any(_translated_present(payload, item, placeholder_map, tunnel_table) for item in items):
-            hits += 1
+        else:
+            checked += 1
+            matched_files.append(rel)
+            if any(_translated_present(payload, item, placeholder_map, tunnel_table) for item in items):
+                hits += 1
+        for item in items:
+            if payload is not None and _verify_item_location(payload, item):
+                verified_items += 1
+            else:
+                missing_items.append({"file": rel, "key": str(getattr(item, "key", "")),
+                                      "line": getattr(item, "line", 0)})
 
     rebuilt_files = _rebuilt_files(static_diag)
     expected_count = len(files)
@@ -89,6 +128,15 @@ def verify_kirikiri_repack_outputs(
         "patch_exists": patch_exists,
         "invalid_archives": invalid_archives,
         "expected_files": expected_count,
+        "expected_items": sum(len(group) for group in files.values()),
+        "verified_items": verified_items,
+        "missing_items": missing_items[:200],
+        "complete": not missing_items and not invalid_archives and bool(files),
+        # Complete means only the eligible translated locations were verified.
+        # Coverage can independently be incomplete due to ambiguous resources.
+        "resource_coverage_complete": bool(resource_report) and not resource_conflicts and not resource_unknown_archives,
+        "resource_conflicts": resource_conflicts,
+        "resource_unknown_archives": resource_unknown_archives,
         "matched_files": matched_files[:200],
         "missing_files": missing_files[:200],
         "archive_reports": archive_reports,
@@ -139,33 +187,62 @@ def _archive_candidates(game_dir: Path, meta_dir: Path, static_diag: dict[str, A
 
 
 def _find_archive_payload(rel: str, archives: list[tuple[Path, dict[str, bytes]]]) -> bytes | None:
-    basename = Path(rel).name.casefold()
-    for _path, payloads in archives:
-        exact = payloads.get(rel)
-        if exact is not None:
-            return exact
-        aliases = [data for name, data in payloads.items() if Path(name).name.casefold() == basename]
-        if len(aliases) == 1:
-            return aliases[0]
+    matches = [payloads[rel] for _path, payloads in archives if rel in payloads]
+    # Exact resource identity only; conflicting bytes are not evidence of
+    # which archive the engine actually loads.
+    if matches and all(payload == matches[0] for payload in matches):
+        return matches[0]
     return None
 
 
 def _find_loose_payload(patch_dir: Path, rel: str) -> bytes | None:
-    if not patch_dir.is_dir():
-        return None
     exact = patch_dir / rel
-    if exact.is_file():
-        try:
-            return exact.read_bytes()
-        except OSError:
-            return None
-    aliases = list(patch_dir.rglob(Path(rel).name))
-    if len(aliases) != 1:
+    if not exact.resolve().is_relative_to(patch_dir.resolve()) or not exact.is_file():
         return None
     try:
-        return aliases[0].read_bytes()
+        return exact.read_bytes()
     except OSError:
         return None
+
+
+def _verify_item_location(payload: bytes, item: Any) -> bool:
+    """Check the post-write location, not a substring elsewhere in the file."""
+    meta = getattr(item, "meta", {}) or {}
+    if meta.get("format") == "kirikiri_psb_scn":
+        # Only readable PSB output, using the existing structured parser.
+        try:
+            return any(ref.index == int(meta["psb_index"]) and ref.path == meta["psb_path"]
+                       and ref.text == getattr(item, "translated", None)
+                       for ref in extract_kirikiri_scn_texts(payload))
+        except Exception:
+            return False
+    witness = meta.get("kirikiri_written_span")
+    if not isinstance(witness, dict):
+        # No native span proof: retain legacy presence diagnostics, but don't
+        # certify a complete static patch from them.
+        return False
+    if witness.get("translation") != getattr(item, "translated", None):
+        return False
+    # Plain text only. Strict decoding avoids dropped characters and ambiguous
+    # code page substitution. BOM also identifies UTF-16 byte order.
+    encodings = ("utf-16",) if payload.startswith((b"\xff\xfe", b"\xfe\xff")) else (
+        "utf-8-sig", "cp932", "shift_jis", "utf-16le", "utf-16be"
+    )
+    for encoding in encodings:
+        try:
+            lines = payload.decode(encoding, errors="strict").replace("\r\n", "\n").replace("\r", "\n").split("\n")
+            number, start, end = (int(witness[k]) for k in ("line", "start", "end"))
+            if not (1 <= number <= len(lines)):
+                continue
+            line = lines[number - 1]
+            if not (0 <= start < end <= len(line)):
+                continue
+            if (line[start:end] == witness.get("text")
+                    and hashlib.sha256(line.encode("utf-8")).hexdigest() == witness.get("line_sha256")):
+                return True
+        except (UnicodeError, TypeError, ValueError, KeyError):
+            continue
+    return False
 
 
 def _translated_present(
@@ -177,21 +254,18 @@ def _translated_present(
     translated = str(getattr(item, "translated", "") or "")
     if not translated:
         return False
-    variants = [
-        translated.encode("utf-8", errors="ignore"),
-        translated.encode("utf-16le", errors="ignore"),
-        translated.encode("utf-16", errors="ignore"),
-    ]
-    try:
-        variants.append(translated.encode("cp932", errors="ignore"))
-    except LookupError:
-        pass
+    variants = []
+    for encoding in ("utf-8", "utf-16le", "utf-16", "cp932"):
+        try:
+            variants.append(translated.encode(encoding, errors="strict"))
+        except (LookupError, UnicodeError):
+            continue
     if any(value and value in payload for value in variants):
         return True
 
     for encoding in ("utf-8", "utf-16le", "utf-16", "cp932"):
         try:
-            decoded = payload.decode(encoding, errors="ignore")
+            decoded = payload.decode(encoding, errors="strict")
         except (LookupError, UnicodeError):
             continue
         if translated in decoded:
@@ -204,7 +278,7 @@ def _translated_present(
                 pass
 
     token = _kirikiri_placeholder_token(item)
-    return bool(token and token in payload.decode("ascii", errors="ignore") and token in placeholder_map)
+    return bool(token and token.encode("ascii") in payload and placeholder_map.get(token) == translated)
 
 
 def _verify_rebuilt_sources(

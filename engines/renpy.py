@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -94,6 +95,10 @@ class RenPyEngine(EngineBase):
 
         # Step 2: 反编译 .rpyc 为 .rpy（优先使用反编译出的 .rpy）
         rpyc_files = list(source_dir.glob("*.rpyc"))
+        if sys.platform.startswith("linux"):
+            # Source files take precedence; do not download a decompiler just
+            # because a Linux game previously compiled an accompanying script.
+            rpyc_files = [p for p in rpyc_files if not p.with_suffix(".rpy").exists()]
         if rpyc_files:
             info(f"发现 {len(rpyc_files)} 个 .rpyc 文件，正在反编译...")
             self._decompile_rpyc_batch(rpyc_files, source_dir)
@@ -148,14 +153,15 @@ class RenPyEngine(EngineBase):
             info("没有需要回填的翻译")
             return
 
-        source_dir = items[0].meta.get("source_dir") if items else None
-        if not source_dir:
-            source_dir = str(workspace / "original")
-
-        source_path = Path(source_dir)
+        # Checkpoints can be resumed in a new workspace. The absolute
+        # source_dir captured during extraction is historical metadata, not
+        # the current copy-back source. Never write into the old workspace.
+        source_path = (workspace / "original").resolve()
 
         for filename, file_items in files.items():
-            target = source_path / filename
+            target = (source_path / filename).resolve()
+            if not target.is_relative_to(source_path):
+                raise ValueError(f"Ren'Py 回填文件不在当前工作区: {filename}")
             if not target.exists():
                 warning(f"找不到文件: {target}")
                 continue

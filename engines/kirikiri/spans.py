@@ -15,6 +15,7 @@ class _TextSpan:
     text: str
     start: int
     end: int
+    role: str = "visible"
 
 
 _TJS_CODE_STARTS = re.compile(
@@ -26,7 +27,7 @@ _TJS_CODE_STARTS = re.compile(
 _TJS_ASSIGNMENT = re.compile(r"^\s*[A-Za-z_$][\w.$]*\s*[+\-*/%]?=\s*")
 _TJS_LINE_COMMENT = re.compile(r"^\s*//")
 _QUOTED_STRING_RE = re.compile(r'"((?:\\.|[^"\\])*)"|\'((?:\\.|[^\'\\])*)\'')
-_KAG_COMMAND_TEXT_ATTR_RE = re.compile(r'\b(?:text|caption|name)\s*=\s*["\']([^"\']+)["\']', re.I)
+_KAG_COMMAND_TEXT_ATTR_RE = re.compile(r'\b(?:text|caption)\s*=\s*["\']([^"\']+)["\']', re.I)
 _KAG_SAFE_TEXT_ATTR_COMMANDS = {"button", "glink", "link"}
 _KAG_BRACKET_MESSAGE_RE = re.compile(r"^(\[[^\]]+\])(.+?)(\[[A-Za-z_<][^\]]*\].*)$")
 _TJS_TEXT_CONTEXT_RE = re.compile(
@@ -237,7 +238,9 @@ def _is_kirikiri_safe_repack_item(item: TextItem) -> bool:
         )
     if from_engine_resource and suffix == "" and bool(meta.get("from_xp3")):
         return True
-    return _is_kirikiri_safe_default_repack_file(rel)
+    if _is_kirikiri_safe_default_repack_file(rel):
+        return True
+    return suffix == ".ks" and not from_engine_resource and meta.get("span_role") == "visible"
 
 
 def _looks_like_kirikiri_control_identifier(text: str) -> bool:
@@ -269,7 +272,13 @@ def _extract_kirikiri_text_spans(
         inline_span = _extract_kag_bracket_message_span(line)
         if inline_span is not None:
             return [inline_span]
-        results = _extract_command_texts(stripped)
+        results = _extract_command_texts(stripped, line_offset=len(line) - len(line.lstrip()))
+        # Presentation-only leading tags can contain attributes. Do not treat
+        # their arguments, unknown macro arguments, or storage as dialogue.
+        if allow_plain_kag and not results:
+            presentation = _extract_presentation_text_spans(line)
+            if presentation:
+                return presentation
         visible_tail = _extract_kag_visible_tail(stripped) if allow_plain_kag else ""
         if visible_tail and _looks_like_plain_kag_text(visible_tail):
             start = line.rfind(visible_tail)
@@ -299,6 +308,36 @@ def _extract_tjs_text_spans(line: str, *, line_offset: int = 0) -> list[_TextSpa
     if not _TJS_TEXT_CONTEXT_RE.search(line) and not re.search(r"[。！？!?]", line):
         return []
     return _extract_quoted_texts(line, tjs=True, line_offset=line_offset)
+
+
+_PRESENTATION_TAG = re.compile(r"\[(?:font|resetfont|r|l|p)(?:\s+[^\[\]]*)?\]", re.I)
+
+
+def _extract_presentation_text_spans(line: str) -> list[_TextSpan]:
+    """Only known presentation tags; never consume arbitrary macro syntax."""
+    stripped = line.lstrip()
+    if not _PRESENTATION_TAG.match(stripped):
+        return []
+    offset = len(line) - len(stripped)
+    spans = []
+    cursor = 0
+    for tag in _PRESENTATION_TAG.finditer(stripped):
+        segment = stripped[cursor:tag.start()]
+        if "[" in segment or "]" in segment:
+            return []
+        text = segment.strip()
+        if text and _looks_like_plain_kag_text(text):
+            start = offset + cursor + len(segment) - len(segment.lstrip())
+            spans.append(_TextSpan(text, start, start + len(text)))
+        cursor = tag.end()
+    segment = stripped[cursor:]
+    if "[" in segment or "]" in segment:
+        return []
+    text = segment.strip()
+    if text and _looks_like_plain_kag_text(text):
+        start = offset + cursor + len(segment) - len(segment.lstrip())
+        spans.append(_TextSpan(text, start, start + len(text)))
+    return spans
 
 
 def _extract_kag_visible_tail(line: str) -> str:
@@ -337,15 +376,37 @@ def _extract_kag_bracket_message_span(line: str) -> _TextSpan | None:
     return _TextSpan(text, start, end)
 
 
-def _extract_command_texts(line: str) -> list[_TextSpan]:
-    results = []
+_KAG_ATTR_TOKEN = re.compile(
+    r"""\s+([A-Za-z_][\w.-]*)\s*=\s*(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|([^\s\]]+))"""
+)
+
+
+def _extract_command_texts(line: str, *, line_offset: int = 0) -> list[_TextSpan]:
     command = _kag_command_name(line)
     if command not in _KAG_SAFE_TEXT_ATTR_COMMANDS:
-        return results
-    for match in _KAG_COMMAND_TEXT_ATTR_RE.finditer(line):
-        text = _unescape_script_string(match.group(1))
+        return []
+    prefix = re.match(r"^[@\[]([A-Za-z_][\w.-]*)", line)
+    if prefix is None:
+        return []
+    results = []
+    cursor = prefix.end()
+    while cursor < len(line):
+        if not line[cursor:].strip() or (line.startswith("[") and line[cursor:].lstrip().startswith("]")):
+            break
+        match = _KAG_ATTR_TOKEN.match(line, cursor)
+        if match is None:
+            return []  # Ambiguous/malformed command: don't infer text fields.
+        cursor = match.end()
+        if match.group(1).lower() not in {"text", "caption"}:
+            continue
+        group = 2 if match.group(2) is not None else 3
+        raw = match.group(group)
+        if not raw or raw.startswith(("&", "%")):
+            continue
+        text = _unescape_script_string(raw)
         if _looks_like_game_text(text):
-            results.append(_TextSpan(text, match.start(1), match.end(1)))
+            results.append(_TextSpan(text, line_offset + match.start(group),
+                                     line_offset + match.end(group), "attribute"))
     return results
 
 
@@ -400,7 +461,7 @@ def _extract_quoted_texts(line: str, *, tjs: bool = False, line_offset: int = 0)
         if (tjs and _looks_like_tjs_game_text(text)) or (not tjs and _looks_like_game_text(text)):
             start = match.start(1) if match.group(1) is not None else match.start(2)
             end = match.end(1) if match.group(1) is not None else match.end(2)
-            results.append(_TextSpan(text, line_offset + start, line_offset + end))
+            results.append(_TextSpan(text, line_offset + start, line_offset + end, "attribute"))
     return results
 
 

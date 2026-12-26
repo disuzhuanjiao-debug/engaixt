@@ -12,6 +12,7 @@ from config import get_config, save_config
 from core.clipboard_service import get_clipboard_text, set_clipboard_text
 from core.resources import resource_path, app_root
 from core.task_manager import TaskManager
+from core.desktop_platform import dialog_path, find_linux_game_entry, is_linux, linux_static_route_error, open_desktop_path
 
 
 _TRANSLATED_GAMES_CACHE = {"at": 0.0, "items": [], "manifest_dir": ""}
@@ -332,6 +333,7 @@ class Api:
             "hy_mt2_idle_timeout_seconds": c.hy_mt2_idle_timeout_seconds,
 
             "active_translator": c.active_translator,
+            "linux_preview": is_linux(),
 
             "ui_language": c.ui_language,
 
@@ -360,7 +362,7 @@ class Api:
 
             "cjk_font_path": c.cjk_font_path,
 
-            "auto_launch": c.auto_launch,
+            "auto_launch": c.auto_launch and not is_linux(),
             "ui_accent": c.ui_accent,
             "ui_theme": c.ui_theme,
             "bg_color": c.bg_color,
@@ -501,6 +503,11 @@ class Api:
         return get_usage_statistics(range_key)
 
     def get_app_update_info(self):
+        if is_linux():
+            from core.app_update import current_app_info
+            info = current_app_info()
+            return {**info, "can_apply_update": False, "update_available": False,
+                    "manual_update_required": True, "latest_version": info["version"]}
         try:
             from core.app_update import check_update
 
@@ -602,7 +609,7 @@ class Api:
 
         root.destroy()
 
-        return path.replace("/", "\\") if path else ""
+        return dialog_path(path)
 
 
 
@@ -621,8 +628,8 @@ class Api:
             title="选择游戏文件",
 
             filetypes=[
-                ("游戏入口", "*.exe;*.url;*.lnk;appmanifest_*.acf"),
-                ("压缩包", "*.zip;*.rar;*.7z"),
+                ("游戏入口", "*.exe;*.url;*.lnk;appmanifest_*.acf" if not is_linux() else "*.sh"),
+                *([("压缩包", "*.zip;*.rar;*.7z")] if not is_linux() else []),
                 ("所有文件", "*.*"),
             ]
 
@@ -630,7 +637,7 @@ class Api:
 
         root.destroy()
 
-        return path.replace("/", "\\") if path else ""
+        return dialog_path(path)
 
     def select_gguf_model(self):
         """Select any local GGUF file for the offline translator."""
@@ -644,7 +651,7 @@ class Api:
             filetypes=[("GGUF 模型", "*.gguf"), ("所有文件", "*.*")],
         )
         root.destroy()
-        return path.replace("/", "\\") if path else ""
+        return dialog_path(path)
 
     def set_hy_mt2_custom_model(self, path: str):
         from pathlib import Path
@@ -714,7 +721,7 @@ class Api:
 
         root.destroy()
 
-        return path.replace("/", "\\") if path else ""
+        return dialog_path(path)
 
 
 
@@ -722,10 +729,19 @@ class Api:
 
 
 
+    def _linux_unavailable(self, reason: str):
+        self._js("on_status('空闲')")
+        self._js("on_log(30, " + json.dumps(reason, ensure_ascii=False) + ")")
+        return False
+
     def run_translation(self, path: str, injector: str = "", coverage: int = 100):
 
         """docstring"""
 
+        if is_linux():
+            reason = linux_static_route_error(path, injector)
+            if reason:
+                return self._linux_unavailable(reason)
         policy = _detect_engine_policy(path)
         if _is_realtime_only_engine_name(policy.get("name", "")):
             label = policy.get("label") or policy.get("name") or "当前引擎"
@@ -741,6 +757,8 @@ class Api:
     def run_realtime(self, path: str, src_lang: str = "ja", tgt_lang: str = "zh-CN",
                      preload: str = ""):
         """实时翻译模式 — 后台线程启动。"""
+        if is_linux():
+            return self._linux_unavailable("Linux 预览版尚不支持实时 Hook。")
         import os, json, tempfile
         from pathlib import Path as _Path
 
@@ -1002,12 +1020,16 @@ class Api:
 
         """docstring"""
 
+        if is_linux() and (reason := linux_static_route_error(path)):
+            return self._linux_unavailable(reason)
         self._do_run(path, extract_only=True)
 
         return True
 
     def preflight_extract(self, path: str, engine_name: str = ""):
         """Run selection-time extraction without invoking AI or patching files."""
+        if is_linux() and (reason := linux_static_route_error(path)):
+            return {"started": False, "reason": reason}
         from core.gui_preflight_api import start_preflight_extract
 
         return start_preflight_extract(self, path, engine_name=engine_name)
@@ -1018,6 +1040,8 @@ class Api:
 
         """docstring"""
 
+        if is_linux() and (reason := linux_static_route_error(path)):
+            return self._linux_unavailable(reason)
         self._do_run(path, resume_json=json_path, patch_only=True)
 
         return True
@@ -1026,6 +1050,8 @@ class Api:
 
         """Polish the current game's existing translation checkpoint."""
 
+        if is_linux() and (reason := linux_static_route_error(path)):
+            return self._linux_unavailable(reason)
         self._do_polish(path, budget_cny=budget_cny)
 
         return True
@@ -1165,6 +1191,17 @@ class Api:
             if not p.exists():
                 return
             game_dir = p if p.is_dir() else p.parent
+            if is_linux():
+                from core.launcher import launch_game
+                entry = find_linux_game_entry(p)
+                if entry:
+                    launch_game(entry)
+                else:
+                    try:
+                        open_desktop_path(game_dir)
+                    except Exception as exc:
+                        self._linux_unavailable(str(exc))
+                return
             manifest_data = _manifest_for_game_dir(game_dir, MANIFEST_DIR)
             launcher = _find_translated_launcher(game_dir, manifest_data)
             if launcher:
@@ -1200,7 +1237,7 @@ class Api:
             return False
         target = p if p.is_dir() else p.parent
         try:
-            os.startfile(str(target))
+            open_desktop_path(target)
             return True
         except Exception as e:
             self._js(f"on_log(50, {json.dumps('无法打开目录: ' + str(e))})")
@@ -1646,6 +1683,8 @@ class Api:
         return {"ok": self._tasks.cancel(task_id), "task_id": task_id}
 
     def install_hy_mt2_component(self):
+        if is_linux():
+            return {"ok": False, "error": "Linux 预览版尚未适配本地 GGUF 组件安装，请先使用在线翻译模型。"}
         with self._hy_mt2_install_lock:
             existing_id = self._hy_mt2_install_task_id
         if existing_id:
@@ -1743,6 +1782,8 @@ class Api:
 
     def start_background_tool_update_check(self):
         """Start one idle, throttled tool-update pass for the GUI session."""
+        if is_linux():
+            return False
         with self._background_tool_update_lock:
             if self._background_tool_update_started:
                 return False
@@ -1782,6 +1823,8 @@ class Api:
         return True
 
     def install_tools(self):
+        if is_linux():
+            return self._linux_unavailable("Linux 预览版不安装 Windows 工具或更新包，请通过源码更新。")
         self._js("on_status('安装中')")
         self._js("on_progress('准备工具更新', 0)")
         self._js("on_log(20, '开始检查更新并补齐推荐工具...')")
@@ -1824,6 +1867,8 @@ class Api:
         return True
 
     def update_tools(self):
+        if is_linux():
+            return self._linux_unavailable("Linux 预览版不安装 Windows 工具或更新包，请通过源码更新。")
         self._js("on_status('更新中')")
         self._js("on_progress('准备工具更新', 0)")
         self._js("on_log(20, '开始检查已安装托管工具更新...')")
@@ -1865,6 +1910,8 @@ class Api:
     # ── 诊断报告 ──
 
     def update_app(self):
+        if is_linux():
+            return self._linux_unavailable("Linux 预览版不安装 Windows 工具或更新包，请通过源码更新。")
         self._js("on_status('软件更新中')")
         self._js("on_progress('准备软件更新', 0)")
         self._js("on_log(20, '开始软件更新...')")
@@ -1928,6 +1975,8 @@ class Api:
         return True
 
     def start_background_app_update_predownload(self, manifest):
+        if is_linux():
+            return False
         try:
             from core.app_update import start_background_predownload
             if isinstance(manifest, str):
@@ -1943,7 +1992,7 @@ class Api:
         diag = Path.home() / "Downloads" / ".game_translator" / "workspaces" / "latest_diagnostics.json"
         if diag.exists():
             try:
-                os.startfile(str(diag))
+                open_desktop_path(diag)
                 self._js("on_log(20, '已打开诊断报告')")
             except Exception as e:
                 self._js(f"on_log(50, '无法打开诊断报告: {e}')")
@@ -1963,7 +2012,7 @@ class Api:
         )
         root.destroy()
         if path:
-            path = path.replace("/", "\\")
+            path = dialog_path(path)
             from config import get_config, save_config
             c = get_config(); c.cjk_font_path = path; save_config()
         return path
@@ -2086,8 +2135,8 @@ class Api:
                     # checkpoint mode reuses it and only extracts on a cold run.
                     success = pipeline.run_with_checkpoint(
                         path,
-                        launch=cfg.auto_launch,
-                        injector=injector,
+                        launch=cfg.auto_launch and not is_linux(),
+                        injector=None if is_linux() else injector,
                     )
 
 
@@ -2207,7 +2256,7 @@ if __name__ == "__main__":
     try:
         from core.app_update import exit_if_update_pending_at_startup
 
-        if exit_if_update_pending_at_startup():
+        if not is_linux() and exit_if_update_pending_at_startup():
             sys.exit(0)
     except Exception:
         pass
@@ -2234,4 +2283,7 @@ if __name__ == "__main__":
 
     api.set_window(window)
 
-    webview.start()
+    if is_linux():
+        webview.start(gui="qt")
+    else:
+        webview.start()

@@ -12,12 +12,13 @@ import sys
 from pathlib import Path
 
 from core.resources import resource_path
+from core.desktop_platform import is_linux, linux_static_route_error
 from core.pipeline import Pipeline
 from utils.logger import setup_logger, info, error
 
 
 def main():
-    if len(sys.argv) <= 1:
+    if len(sys.argv) <= 1 and not is_linux():
         try:
             from core.app_update import exit_if_update_pending_at_startup
 
@@ -74,7 +75,10 @@ def run_gui():
         min_size=(840, 600),
     )
     api.set_window(window)
-    webview.start()
+    if is_linux():
+        webview.start(gui="qt")
+    else:
+        webview.start()
 
 
 def run_realtime_cli(args: list[str]):
@@ -124,6 +128,10 @@ def run_realtime_cli(args: list[str]):
 def run_cli(args: list[str]):
     import argparse
 
+    if is_linux() and any(flag in args for flag in ("--realtime", "--overlay-window")):
+        error("Linux 预览版尚不支持实时 Hook 或字幕覆盖层")
+        raise SystemExit(2)
+
     if args and args[0] == "--overlay-window":
         return run_overlay_window_cli(args[1:])
 
@@ -165,6 +173,10 @@ def run_cli(args: list[str]):
     from core.path_resolver import resolve_game_path
 
     ns.path = resolve_game_path(ns.path)
+    if is_linux() and (reason := linux_static_route_error(ns.path, ns.injector)):
+        parser.error(reason)
+    if is_linux():
+        ns.no_launch = True
     info(f"命令行模式: {ns.path}")
 
     from config import get_config, save_config

@@ -439,6 +439,10 @@ def test_kirikiri_runtime_dump_repack_uses_patch_bridge_without_root_patch(tmp_p
     script = original / "scenario" / "intro.txt.scn"
     script.write_bytes(_reference_magalumina_scn())
     (game / "patch.xp3").write_bytes(b"old root patch")
+    meta = game / "_translation_meta"
+    meta.mkdir()
+    (meta / "kirikiri_patch.xp3").write_bytes(b"old root patch")
+    (meta / "kirikiri_patch_manifest.txt").write_text("scenario/intro.txt.scn\n", encoding="utf-8")
 
     refs = extract_kirikiri_scn_texts(script.read_bytes())
     engine = KiriKiriEngine()
@@ -477,6 +481,8 @@ def test_kirikiri_runtime_dump_repack_uses_patch_bridge_from_game_meta(tmp_path)
     meta.mkdir()
     (meta / "kirikiri_dump.zip").write_bytes(b"placeholder")
     (game / "patch.xp3").write_bytes(b"old root patch")
+    (meta / "kirikiri_patch.xp3").write_bytes(b"old root patch")
+    (meta / "kirikiri_patch_manifest.txt").write_text("scenario/intro.txt.scn\n", encoding="utf-8")
 
     refs = extract_kirikiri_scn_texts(script.read_bytes())
     engine = KiriKiriEngine()
@@ -1063,14 +1069,14 @@ def test_kirikiri_runtime_resource_overlay_prunes_system_scripts(tmp_path):
             file="scenario/main/0_1.ks",
             original="こんにちは",
             translated="你好",
-            line=1,
+            line=2,
             meta={"from_xp3": True, "encoding": "utf-8", "newline": "\n"},
         ),
         TextItem(
             file="scenario/CommonClass/yesnodialoglayer.ks",
             original="はい",
             translated="是",
-            line=1,
+            line=2,
             meta={"from_xp3": True, "encoding": "utf-8", "newline": "\n"},
         ),
     ]
@@ -1951,6 +1957,10 @@ def test_kirikiri_select_script_xp3_ignores_generated_patch_archive(tmp_path):
     _write_xp3_patch(data, script_root, [script])
     _write_xp3_patch(generated_patch, script_root, [script])
 
+    meta = game / "_translation_meta"
+    meta.mkdir()
+    (meta / "kirikiri_patch.xp3").write_bytes(generated_patch.read_bytes())
+    (meta / "kirikiri_patch_manifest.txt").write_text("scenario/intro.ks\n", encoding="utf-8")
     selected = _select_script_xp3_files([generated_patch, data])
 
     assert selected == [data]

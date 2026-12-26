@@ -2180,3 +2180,30 @@ input[type="range"]:hover::-webkit-slider-thumb { transform: scale(1.15); }
 
 /* 空的状态提示直接隐藏，避免出现无内容的空框 */
 .settings-note:empty { display: none; }
+
+/* Original engine marks: resist recoloring; keep readable on both themes. */
+.engine-mark-container { display: inline-flex; align-items: center; flex: 0 0 auto; }
+.engine-mark {
+    --engine-mark-size: 24px;
+    width: var(--engine-mark-size); height: var(--engine-mark-size);
+    flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center;
+    padding: 2px; box-sizing: border-box; border-radius: 6px;
+    overflow: hidden; background: rgba(var(--lift-rgb), .07);
+    vertical-align: middle;
+}
+.engine-mark img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.engine-mark-bgi { background: transparent; padding: 0; }
+.engine-mark-gamemaker, .engine-mark-unreal { background: #21232b; }
+.engine-mark-wolf { padding: 1px; }
+.engine-mark-fallback {
+    background: rgb(var(--accent-r) var(--accent-g) var(--accent-b) / .14);
+    color: var(--text-hi); font-size: 8px; font-weight: 750; letter-spacing: -.025em;
+}
+.engine-banner .engine-mark { --engine-mark-size: 36px; }
+.engine-banner .engine-mark-fallback { font-size: 11px; }
+.help-nav button { gap: 7px; line-height: 1.2; min-height: 34px; }
+.help-nav .engine-mark { --engine-mark-size: 24px; }
+.engine-help-head h3 { display: flex; align-items: center; gap: 8px; }
+.engine-help-head .engine-mark { --engine-mark-size: 30px; }
+.game-engine { display: flex; align-items: center; gap: 5px; }
+.game-engine .engine-mark { --engine-mark-size: 19px; }

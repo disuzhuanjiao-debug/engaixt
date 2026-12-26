@@ -791,7 +791,7 @@ def test_kirikiri_runtime_overlay_disables_static_patch_artifacts(tmp_path):
     meta = game / "_translation_meta"
     meta.mkdir(parents=True)
     (game / "patch.xp3").write_bytes(b"patch")
-    (meta / "kirikiri_patch.xp3").write_bytes(b"bridge")
+    (meta / "kirikiri_patch.xp3").write_bytes(b"patch")
     (meta / "kirikiri_patch_manifest.txt").write_text("scenario/intro.ks\n", encoding="utf-8")
     patch_dir = meta / "kirikiri_patch"
     patch_dir.mkdir()

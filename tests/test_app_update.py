@@ -342,6 +342,7 @@ def test_gui_exposes_software_update_ui():
 
 
 def test_gui_update_info_checks_online_manifest(monkeypatch):
+    monkeypatch.setattr("app.is_linux", lambda: False)
     expected = {
         "app": "EngAixt",
         "version": "1.0.0",
