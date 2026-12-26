@@ -95,7 +95,7 @@ from engines.kirikiri.spans import (
     _is_kirikiri_safe_repack_item,
     _is_runtime_capture_text,
 )
-from engines.kirikiri.resource_index import ResourceIndex, plain_encoding, digest, read_report, archive_snapshot
+from engines.kirikiri.resource_index import ResourceIndex, plain_encoding, resource_encoding, digest, read_report, archive_snapshot
 from engines.kirikiri.xp3 import (
     _is_generated_kirikiri_patch_archive,
     _Xp3Entry,
@@ -286,7 +286,7 @@ class KiriKiriEngine(EngineBase):
                 data = loose.read_bytes()
             except OSError:
                 data = None
-            if data is not None and plain_encoding(data):
+            if data is not None and resource_encoding(data):
                 self._resource_index.add(rel, "", data, method="loose")
                 decision = self._resource_index.decision(rel)
                 if decision and decision["status"] != "conflict":
@@ -1139,8 +1139,9 @@ class KiriKiriEngine(EngineBase):
             diagnosis = _diagnose_xp3_archive(xp3, index)
             self._record_xp3_diagnosis(diagnosis)
             # A short valid plaintext sample can be labelled UNKNOWN by the
-            # diagnostic heuristic. Trust the normal index plus strict raw
-            # plaintext decoding per script, never a filter transformation.
+            # diagnostic heuristic. Trust the normal index plus an existing
+            # supported readable text format; identity remains raw bytes, never
+            # a filter transformation.
             ordinary = diagnosis.index_anomaly.value == "normal" and hasattr(self, "_resource_index")
             ordinary_readable = 0
             if hasattr(self, "_resource_index"):
@@ -1215,7 +1216,7 @@ class KiriKiriEngine(EngineBase):
                     warning(f"KiriKiri XP3 脚本路径不安全，已跳过: {xp3.name}:{entry.name}")
                     continue
                 out_path.parent.mkdir(parents=True, exist_ok=True)
-                if ordinary and filter_meta is None and out_path.suffix.lower() == ".ks" and plain_encoding(data):
+                if ordinary and filter_meta is None and out_path.suffix.lower() == ".ks" and resource_encoding(data):
                     rel = _norm_rel(out_path.relative_to(extract_dir))
                     ordinary_readable += 1
                     self._resource_index.add(rel, xp3.name, data, method="internal")

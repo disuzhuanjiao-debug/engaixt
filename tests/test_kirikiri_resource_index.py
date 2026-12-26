@@ -171,3 +171,32 @@ def test_runtime_cleanup_preserves_unowned_original_patch(tmp_path):
     )
     assert patch.read_bytes() == before
     assert not patch.with_name("patch.xp3.disabled_runtime_overlay").exists()
+
+
+def test_existing_readable_text_wrapper_retains_raw_identity_and_blocks_conflicts(tmp_path):
+    from engines.kirikiri.codec import _scramble_kirikiri_text
+    from engines.kirikiri.resource_index import digest
+
+    game = _game(tmp_path)
+    rel = "scenario/intro.ks"
+    raw = _scramble_kirikiri_text("最初の台詞。\n", 1)
+    src = tmp_path / "wrapped"
+    file = src / rel
+    file.parent.mkdir(parents=True)
+    file.write_bytes(raw)
+    _write_xp3_patch(game / "data.xp3", src, [file])
+
+    _, workspace, items, report = _unpack(tmp_path, game)
+    item, = items
+    selected = report["resources"][rel]["selected"]
+    assert selected["sha256"] == digest(raw)
+    assert selected["encoding"] == "kirikiri-scramble-1"
+    assert (workspace / "original" / rel).read_bytes() == raw
+    assert item.meta["kirikiri_resource"] == selected
+
+    # A different raw representation with the same visible text is not
+    # byte-equivalent and must not silently win by archive iteration order.
+    _archive(tmp_path, game, "base.xp3", {rel: "最初の台詞。\n"})
+    _, _, items, report = _unpack(tmp_path, game)
+    assert not items
+    assert report["resources"][rel]["status"] == "conflict"

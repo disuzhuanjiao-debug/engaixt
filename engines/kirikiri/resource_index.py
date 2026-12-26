@@ -1,4 +1,4 @@
-"""Conservative source inventory for ordinary readable KAG scripts.
+"""Conservative source inventory for readable KAG scripts.
 
 Iteration order is not engine load priority. Distinct payloads at the same
 case-insensitive path, or a mixed loose/archive route, are not auto-selected.
@@ -27,6 +27,25 @@ def plain_encoding(data: bytes) -> str | None:
     return None
 
 
+def resource_encoding(data: bytes) -> str | None:
+    """Identify existing readable script formats without changing source bytes.
+
+    The engine already supports standard KiriKiri text wrappers. A wrapper
+    that its existing codec accepts is a resource with an exact raw identity,
+    not an unresolved archive entry. Unknown/invalid wrappers remain blocked.
+    """
+    from engines.kirikiri.codec import _is_kirikiri_scrambled_text, _descramble_kirikiri_text
+    if _is_kirikiri_scrambled_text(data):
+        decoded = _descramble_kirikiri_text(data)
+        if decoded is None:
+            return None
+        text, mode = decoded
+        if text and not any(ord(c) < 32 and c not in "\r\n\t" for c in text):
+            return f"kirikiri-scramble-{mode}"
+        return None
+    return plain_encoding(data)
+
+
 def digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
@@ -38,7 +57,7 @@ class ResourceIndex:
         self.archive_snapshot: dict[str, list[int]] = {}
 
     def add(self, rel: str, container: str, data: bytes | None, *, method: str) -> None:
-        encoding = plain_encoding(data) if data is not None else None
+        encoding = resource_encoding(data) if data is not None else None
         checksum = digest(data) if encoding else None
         source = {
             "id": digest(json.dumps([container, rel, checksum], ensure_ascii=False).encode("utf-8")),
@@ -74,7 +93,7 @@ class ResourceIndex:
                 "priority": "not_inferred", "selected": selected, "sources": sources}
 
     def report(self) -> dict:
-        return {"version": 1, "scope": "ordinary readable KAG .ks", "archives": self.archives, "archive_snapshot": self.archive_snapshot,
+        return {"version": 1, "scope": "ordinary readable KAG .ks (including existing supported text wrappers)", "archives": self.archives, "archive_snapshot": self.archive_snapshot,
                 "resources": {key: self.decision(key) for key in sorted(self.groups)}}
 
 
