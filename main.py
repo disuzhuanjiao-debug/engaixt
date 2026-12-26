@@ -17,7 +17,15 @@ from core.pipeline import Pipeline
 from utils.logger import setup_logger, info, error
 
 
+def _configure_cli_streams():
+    """Use UTF-8 for redirected CLI output, including frozen Windows builds."""
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None and not stream.isatty() and hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+
+
 def main():
+    _configure_cli_streams()
     if len(sys.argv) <= 1 and not is_linux():
         try:
             from core.app_update import exit_if_update_pending_at_startup
