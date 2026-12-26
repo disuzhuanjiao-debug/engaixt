@@ -1,0 +1,57 @@
+name: Windows beta build
+on:
+  push:
+    branches: ["release/v1.1.23-beta.1"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    env:
+      PYTHONUTF8: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pytest pyinstaller pefile
+      - name: Run source regression tests
+        run: python -m pytest tests -q -rs -p no:cacheprovider
+      - name: Verify usage animation geometry
+        run: node tests/test_usage_wind_motion.js
+      - name: Retrieve pinned previous release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download v1.1.22 --repo disuzhuanjiao-debug/engaixt --pattern 'EngAixt-1.1.22-Windows-x64.zip' --dir beta-input
+      - name: Build and verify beta package
+        run: python tools/release/build_beta.py beta-input/EngAixt-1.1.22-Windows-x64.zip
+      - name: Upload verified beta files (no publication)
+        uses: actions/upload-artifact@v4
+        with:
+          name: EngAixt-1.1.23-beta.1-Windows-x64
+          path: |
+            release_artifacts/EngAixt-1.1.23-beta.1-Windows-x64.zip
+            release_artifacts/EngAixt-1.1.23-beta.1-Windows-x64.zip.sha256
+            release_artifacts/EngAixt-1.1.23-beta.1-Windows-x64.zip.manifest.json
+          if-no-files-found: error
+          retention-days: 14
+  linux-regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt pytest
+      - name: Full Linux regression tests
+        run: python -m pytest tests -q -rs

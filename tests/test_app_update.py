@@ -25,6 +25,27 @@ def test_app_update_version_comparison():
     assert not app_update.is_newer_version("0.9.9", "1.0.0")
 
 
+def test_beta_version_is_not_downgraded_to_earlier_stable(tmp_path, monkeypatch):
+    marker = tmp_path / "app_version.json"
+    marker.write_text(json.dumps({"app": "EngAixt", "version": "1.1.23-beta.1"}), encoding="utf-8")
+    monkeypatch.delenv("ENGAIXT_APP_VERSION", raising=False)
+    monkeypatch.setattr(app_update, "_app_version_marker_paths", lambda: [marker])
+    monkeypatch.setattr(app_update, "_read_json_url", lambda url, timeout: {"version": "1.1.22"})
+    status = app_update.check_update(timeout=1)
+    assert status["version"] == "1.1.23-beta.1"
+    assert status["update_available"] is False
+    assert status["manifest"] == {}
+
+
+def test_beta_version_ordering():
+    assert app_update.is_newer_version("1.1.23-beta.1", "1.1.22")
+    assert app_update.is_newer_version("1.1.23-beta.2", "1.1.23-beta.1")
+    assert app_update.is_newer_version("1.1.23", "1.1.23-beta.9")
+    assert not app_update.is_newer_version("1.1.23-beta.1", "1.1.23")
+    assert not app_update.is_newer_version("1.1.23-beta.1", "1.1.23-beta.1")
+    assert not app_update.is_newer_version("malformed", "1.1.23-beta.1")
+
+
 def test_app_update_prefers_runtime_version_marker(tmp_path, monkeypatch):
     marker = tmp_path / "app_version.json"
     marker.write_text(json.dumps({"app": "EngAixt", "version": "1.0.8"}), encoding="utf-8")

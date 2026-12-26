@@ -4,6 +4,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -406,7 +407,9 @@ def pending_update_status_for_startup(*, now: float | None = None) -> dict[str, 
 
 
 def is_newer_version(latest: str, current: str) -> bool:
-    return _version_tuple(latest) > _version_tuple(current)
+    newer = _version_tuple(latest)
+    older = _version_tuple(current)
+    return bool(newer and older and newer > older)
 
 
 def _update_manifest_url() -> str:
@@ -467,10 +470,11 @@ def _read_app_version_marker(path: Path) -> str:
 
 def _normalize_version(value: str) -> str:
     text = str(value or "").strip().lstrip("vV")
-    parts = text.split(".")
-    if len(parts) != 3 or not all(part.isdigit() for part in parts):
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-beta\.[0-9]+)?", text):
         return ""
-    return ".".join(parts)
+    base, separator, prerelease = text.partition("-beta.")
+    normalized = ".".join(str(int(part)) for part in base.split("."))
+    return f"{normalized}-beta.{int(prerelease)}" if separator else normalized
 
 
 def _is_packaged_app() -> bool:
@@ -968,16 +972,14 @@ def _safe_name(value: str) -> str:
 
 
 def _version_tuple(value: str) -> tuple[int, ...]:
-    parts: list[int] = []
-    for token in str(value or "").strip().lstrip("vV").replace("-", ".").split("."):
-        digits = "".join(ch for ch in token if ch.isdigit())
-        if digits == "":
-            parts.append(0)
-        else:
-            parts.append(int(digits))
-    while len(parts) < 3:
-        parts.append(0)
-    return tuple(parts)
+    normalized = _normalize_version(value)
+    if not normalized:
+        return ()
+    base, separator, prerelease = normalized.partition("-beta.")
+    numbers = tuple(int(part) for part in base.split("."))
+    # A stable release sorts after all betas of the same version. Earlier
+    # stable releases must never be offered as an upgrade from a newer beta.
+    return (*numbers, 0 if separator else 1, int(prerelease) if separator else 0)
 
 
 def _is_within(path: Path, root: Path) -> bool:
